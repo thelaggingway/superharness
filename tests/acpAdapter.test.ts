@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { StreamEvent, UnifiedSession } from '../src/shared/types';
-import { createAcpDriver, loadAcpAgents, saveAcpAgents, testAcpAgent, type AcpAgentConfig } from '../src/main/adapters/acpAdapter';
+import { acpModelsFor, createAcpDriver, loadAcpAgents, saveAcpAgents, testAcpAgent, type AcpAgentConfig } from '../src/main/adapters/acpAdapter';
+import { parseAcpModels } from '../src/main/services/acpClient';
 import type { DispatchContext, HarnessDriver } from '../src/main/adapters/types';
 
 const FAKE_AGENT = path.resolve(__dirname, 'fixtures/fakeAcpAgent.mjs');
@@ -17,14 +18,15 @@ function setup(env: Record<string, string> = {}) {
     args: [FAKE_AGENT],
     env: { FAKE_ACP_STATE: path.join(dir, 'agent-state.json'), ...env },
   };
-  const make = () => createAcpDriver({ agents: () => [agent], sessionsDir: path.join(dir, 'sessions') });
+  const modelsFile = path.join(dir, 'acp-models.json');
+  const make = () => createAcpDriver({ agents: () => [agent], sessionsDir: path.join(dir, 'sessions'), modelsFile });
   const events: StreamEvent[] = [];
   const ctx = {
     emitStream: (ev: StreamEvent) => events.push(ev),
     triggerRefresh: () => {},
     spawnStreaming: () => {},
   } as DispatchContext;
-  return { dir, make, events, ctx };
+  return { dir, agent, modelsFile, make, events, ctx };
 }
 
 async function waitForDone(events: StreamEvent[], runs: number) {
@@ -143,8 +145,9 @@ describe('ACP agent settings', () => {
   });
 
   it('tests an agent with the ACP handshake', async () => {
-    const ok = await testAcpAgent({ id: 'fake', command: process.execPath, args: [FAKE_AGENT], env: { FAKE_ACP_NO_LOAD: '1' } });
-    expect(ok).toMatchObject({ ok: true, agentName: 'fake-agent', agentVersion: '9.9.9', canLoadSession: false });
+    const modelsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sh-acp-m-')), 'm.json');
+    const ok = await testAcpAgent({ id: 'fake', command: process.execPath, args: [FAKE_AGENT], env: { FAKE_ACP_NO_LOAD: '1' } }, 20_000, modelsFile);
+    expect(ok).toMatchObject({ ok: true, agentName: 'fake-agent', agentVersion: '9.9.9', canLoadSession: false, modelCount: 2 });
 
     const missing = await testAcpAgent({ id: 'nope', command: '/nonexistent/acp-agent' });
     expect(missing.ok).toBe(false);
@@ -153,5 +156,52 @@ describe('ACP agent settings', () => {
     const silent = await testAcpAgent({ id: 'cat', command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'] }, 300);
     expect(silent).toMatchObject({ ok: false });
     expect(silent.error).toMatch(/no ACP answer/);
+  });
+});
+
+describe('ACP models', () => {
+  it('lists the models an agent reports, runs the chosen one, and keeps it after a restart', async () => {
+    const { agent, modelsFile, make, events, ctx } = setup();
+    // Nothing cached: the probe asks the agent.
+    expect(await acpModelsFor(agent, modelsFile)).toMatchObject({
+      current: 'fake/a',
+      configId: 'model',
+      models: [{ id: 'fake/a', label: 'FAKE/A' }, { id: 'fake/b', label: 'FAKE/B' }],
+    });
+
+    const first = make();
+    drivers.push(first);
+    const started = await first.startSession({ harness: 'acp', cwd: os.tmpdir(), prompt: 'hi', model: 'fake/b' }, ctx);
+    expect(started.ok).toBe(true);
+    await waitForDone(events, 1);
+    expect(events.filter((e) => e.kind === 'delta').map((e) => e.text).join('')).toBe('Echo: hi (turn 1) [fake/b]');
+
+    // A new process forgets the model; resuming sets it again.
+    first.shutdown?.();
+    const second = make();
+    drivers.push(second);
+    events.length = 0;
+    expect((await second.sendMessage(await sessionById(second, started.sessionId!), 'again', undefined, ctx)).ok).toBe(true);
+    await waitForDone(events, 1);
+    expect(events.filter((e) => e.kind === 'delta').map((e) => e.text).join('')).toBe('Echo: again (turn 2) [fake/b]');
+
+    const bad = await second.startSession({ harness: 'acp', cwd: os.tmpdir(), prompt: 'hi', model: 'fake/zzz' }, ctx);
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toMatch(/no model "fake\/zzz"/);
+  });
+
+  it('reads grouped configOptions and the older models field', () => {
+    expect(
+      parseAcpModels({
+        configOptions: [
+          { id: 'mode', category: 'mode', options: [{ value: 'ask', name: 'Ask' }] },
+          { id: 'm', category: 'model', currentValue: 'y', options: [{ group: 'g', name: 'G', options: [{ value: 'x', name: 'X' }, { value: 'y' }] }] },
+        ],
+      })
+    ).toEqual({ models: [{ id: 'x', label: 'X' }, { id: 'y', label: 'y' }], current: 'y', configId: 'm' });
+    expect(
+      parseAcpModels({ models: { currentModelId: 'gemini-pro', availableModels: [{ modelId: 'gemini-pro', name: 'Gemini Pro' }] } })
+    ).toEqual({ models: [{ id: 'gemini-pro', label: 'Gemini Pro' }], current: 'gemini-pro' });
+    expect(parseAcpModels({ sessionId: 's' })).toBeNull();
   });
 });

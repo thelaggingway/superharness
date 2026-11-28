@@ -151,6 +151,17 @@ export const DraftSessionPane: React.FC<Props> = ({
   }, [draft.id]);
 
   const selectedGroup = groupForDraftHarness(draft.harness);
+  const acpAgents = catalog?.acpAgents ?? [];
+  const selectedAcpAgent = draft.harness === 'acp' ? acpAgents.find((a) => a.id === draft.agent) : undefined;
+
+  // ACP agents each report their own models, so the picker shows the chosen agent's list.
+  const modelCatalog = useMemo(
+    () =>
+      catalog && selectedGroup === 'acp'
+        ? { ...catalog, models: { ...catalog.models, acp: selectedAcpAgent?.models ?? [] } }
+        : catalog,
+    [catalog, selectedGroup, selectedAcpAgent]
+  );
 
   const draftModelControls = useMemo(() => {
     if (!selectedGroup) return null;
@@ -158,10 +169,10 @@ export const DraftSessionPane: React.FC<Props> = ({
       selectedGroup,
       draft.model || undefined,
       draft.reasoningEffort,
-      catalog,
+      modelCatalog,
       selectedGroup
     );
-  }, [selectedGroup, draft.model, draft.reasoningEffort, catalog]);
+  }, [selectedGroup, draft.model, draft.reasoningEffort, modelCatalog]);
 
   const availableModels = useMemo<HarnessModelOption[]>(
     () => draftModelControls?.models ?? [],
@@ -244,12 +255,10 @@ export const DraftSessionPane: React.FC<Props> = ({
     return parts[parts.length - 1] || draft.cwd || '~';
   }, [catalog?.projects, draft.cwd]);
 
-  const acpAgents = catalog?.acpAgents ?? [];
-  const selectedAcpAgent = draft.harness === 'acp' ? acpAgents.find((a) => a.id === draft.agent) : undefined;
-
   const handleSelectHarness = (nextHarness: StartSessionRequest['harness'], agent?: string) => {
     const nextGroup = groupForDraftHarness(nextHarness);
-    const switchingGroup = nextGroup !== selectedGroup;
+    // Different ACP agents have different models, so switching agent resets the model too.
+    const switchingGroup = nextGroup !== selectedGroup || agent !== draft.agent;
     onUpdateDraft({
       harness: nextHarness,
       agent,

@@ -12,7 +12,7 @@ import type {
   UnifiedMessage,
   UnifiedSession,
 } from '../../shared/types';
-import { AcpConnection, type AcpAgentCommand, type AcpUpdate } from '../services/acpClient';
+import { AcpConnection, type AcpAgentCommand, type AcpModels, type AcpUpdate } from '../services/acpClient';
 import { cleanTextPreview, projectNameFromCwd } from '../utils/system';
 import { computeFileFingerprint, formatPromptWithImagePaths, type DispatchContext, type HarnessDriver } from './types';
 
@@ -30,6 +30,59 @@ export type AcpAgentConfig = AcpAgentDefinition & AcpAgentCommand;
 const CONFIG_DIR = path.join(os.homedir(), '.config', 'super-harness');
 export const ACP_AGENTS_PATH = path.join(CONFIG_DIR, 'acp-agents.json');
 export const ACP_SESSIONS_DIR = path.join(CONFIG_DIR, 'acp-sessions');
+/** The models each agent last reported, keyed by agent ID (see `acpModelsFor`). */
+export const ACP_MODELS_PATH = path.join(CONFIG_DIR, 'acp-models.json');
+
+type ModelCache = Record<string, AcpModels & { command: string; updatedAt: number }>;
+const commandKey = (a: AcpAgentCommand) => JSON.stringify([a.command, ...(a.args ?? [])]);
+
+function readModelCache(file: string): ModelCache {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as ModelCache;
+  } catch {
+    return {};
+  }
+}
+
+/** Remembers what an agent reported, so the new-session picker can list its models. */
+export function rememberAcpModels(agent: AcpAgentConfig, models: AcpModels | null, file = ACP_MODELS_PATH): void {
+  if (!models) return;
+  const cache = readModelCache(file);
+  cache[agent.id] = { ...models, command: commandKey(agent), updatedAt: Date.now() };
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(cache, null, 2)}\n`);
+  } catch {
+    // the picker just falls back to the agent's default model
+  }
+}
+
+/**
+ * The agent's models. ACP has no "list models" call: agents report them when a session is
+ * created. So this uses what the last session (or Test) reported, and only when nothing is known
+ * for this command does it start the agent and open a throwaway session to ask.
+ */
+export async function acpModelsFor(agent: AcpAgentConfig, file = ACP_MODELS_PATH, timeoutMs = 20_000): Promise<AcpModels | null> {
+  const cached = readModelCache(file)[agent.id];
+  if (cached && cached.command === commandKey(agent)) return cached;
+  const conn = new AcpConnection(agent);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const { models } = await Promise.race([
+      conn.start(os.homedir()).then(() => conn.newSession(os.homedir())),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+      }),
+    ]);
+    rememberAcpModels(agent, models, file);
+    return models;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+    conn.close();
+  }
+}
 
 export function loadAcpAgents(configPath = ACP_AGENTS_PATH): AcpAgentConfig[] {
   try {
@@ -92,7 +145,7 @@ export function resolveAcpCommand(command: string, envPath = process.env.PATH ??
 }
 
 /** Starts the agent, runs the ACP `initialize` handshake, and stops it. */
-export async function testAcpAgent(agent: AcpAgentConfig, timeoutMs = 20_000): Promise<AcpAgentTestResult> {
+export async function testAcpAgent(agent: AcpAgentConfig, timeoutMs = 20_000, modelsFile = ACP_MODELS_PATH): Promise<AcpAgentTestResult> {
   const started = Date.now();
   const conn = new AcpConnection(agent);
   let timer: NodeJS.Timeout | undefined;
@@ -103,8 +156,22 @@ export async function testAcpAgent(agent: AcpAgentConfig, timeoutMs = 20_000): P
         timer = setTimeout(() => reject(new Error(`no ACP answer within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
       }),
     ]);
+    // A session reports the agent's models; refresh the picker's list while we're here.
+    let models: AcpModels | null = null;
+    try {
+      models = (
+        await Promise.race([
+          conn.newSession(os.homedir()),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs).unref()),
+        ])
+      ).models;
+      rememberAcpModels(agent, models, modelsFile);
+    } catch {
+      // handshake worked; the agent just would not open a session (e.g. not logged in)
+    }
     return {
       ok: true,
+      modelCount: models?.models.length ?? 0,
       agentName: conn.agentInfo?.name,
       agentVersion: conn.agentInfo?.version,
       canLoadSession: conn.canLoadSession,
@@ -120,7 +187,7 @@ export async function testAcpAgent(agent: AcpAgentConfig, timeoutMs = 20_000): P
 
 /** One line of a session log. */
 type LogRecord =
-  | { type: 'meta'; agentId: string; agentName: string; acpSessionId: string; cwd: string; title: string; createdAt: number }
+  | { type: 'meta'; agentId: string; agentName: string; acpSessionId: string; cwd: string; title: string; createdAt: number; model?: string }
   | { type: 'user'; ts: number; text: string }
   | { type: 'turn'; ts: number; blocks: UnifiedBlock[]; stopReason?: string; error?: string };
 
@@ -188,9 +255,12 @@ interface LiveSession {
   running: { runId: string } | null;
 }
 
-export function createAcpDriver(opts: { agents?: () => AcpAgentConfig[]; sessionsDir?: string } = {}): HarnessDriver {
+export function createAcpDriver(
+  opts: { agents?: () => AcpAgentConfig[]; sessionsDir?: string; modelsFile?: string } = {}
+): HarnessDriver {
   const agents = opts.agents ?? (() => loadAcpAgents());
   const sessionsDir = opts.sessionsDir ?? ACP_SESSIONS_DIR;
+  const modelsFile = opts.modelsFile ?? ACP_MODELS_PATH;
   const live = new Map<string, LiveSession>();
   const logPath = (nativeId: string) => path.join(sessionsDir, `${nativeId}.jsonl`);
   const nativeIdOf = (sessionId: string) => sessionId.replace(/^acp:/, '');
@@ -218,7 +288,11 @@ export function createAcpDriver(opts: { agents?: () => AcpAgentConfig[]; session
         `${agent.name ?? agent.id} can’t reopen a session after its process ends (it doesn’t support session/load). Start a new session instead.`
       );
     }
-    await conn.loadSession(meta.acpSessionId, cwd);
+    const models = await conn.loadSession(meta.acpSessionId, cwd);
+    // Agents may not keep a session's model across restarts, so set it again.
+    if (meta.model && models && models.current !== meta.model) {
+      await conn.setModel(meta.acpSessionId, models, meta.model).catch(() => {});
+    }
     return track(nativeId, conn, meta.acpSessionId);
   }
 
@@ -414,7 +488,13 @@ export function createAcpDriver(opts: { agents?: () => AcpAgentConfig[]; session
       const conn = new AcpConnection(agent);
       try {
         await conn.start(cwd);
-        const acpSessionId = await conn.newSession(cwd);
+        const { sessionId: acpSessionId, models } = await conn.newSession(cwd);
+        rememberAcpModels(agent, models, modelsFile);
+        const model = req.model?.trim() || undefined;
+        if (model && model !== models?.current) {
+          if (!models?.models.some((m) => m.id === model)) throw new Error(`it has no model "${model}".`);
+          await conn.setModel(acpSessionId, models, model);
+        }
         const nativeId = crypto.randomUUID();
         const name = agent.name ?? agent.id;
         appendLog(logPath(nativeId), {
@@ -425,6 +505,7 @@ export function createAcpDriver(opts: { agents?: () => AcpAgentConfig[]; session
           cwd,
           title: req.title?.trim() || cleanTextPreview(req.prompt, 90) || `New ${name} session`,
           createdAt: Date.now(),
+          model,
         });
         const entry = track(nativeId, conn, acpSessionId);
         const text = formatPromptWithImagePaths(req.prompt?.trim() ?? '', req.attachments);

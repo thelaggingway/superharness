@@ -12,6 +12,47 @@ export interface AcpAgentCommand {
   env?: Record<string, string>;
 }
 
+/**
+ * The models an agent offers for a session. Agents report them in `session/new` (and
+ * `session/load`) either as a `configOptions` select with category `model` (current ACP), or as
+ * the older `models: { availableModels, currentModelId }` set with `session/set_model`.
+ */
+export interface AcpModels {
+  models: Array<{ id: string; label: string }>;
+  current?: string;
+  /** The config option ID to set, when the agent uses `configOptions`. */
+  configId?: string;
+}
+
+export function parseAcpModels(res: Record<string, unknown>): AcpModels | null {
+  const opts = Array.isArray(res.configOptions) ? (res.configOptions as Array<Record<string, unknown>>) : [];
+  const opt = opts.find((o) => o.category === 'model') ?? opts.find((o) => o.id === 'model');
+  if (opt && Array.isArray(opt.options)) {
+    const models: AcpModels['models'] = [];
+    // Options may be flat or grouped ({ group, name, options: [...] }).
+    const walk = (list: unknown[]) => {
+      for (const o of list as Array<Record<string, unknown>>) {
+        if (Array.isArray(o.options)) walk(o.options);
+        else if (typeof o.value === 'string') models.push({ id: o.value, label: typeof o.name === 'string' ? o.name : o.value });
+      }
+    };
+    walk(opt.options);
+    if (models.length) {
+      return { models, current: typeof opt.currentValue === 'string' ? opt.currentValue : undefined, configId: String(opt.id) };
+    }
+  }
+  const legacy = res.models as { availableModels?: Array<Record<string, unknown>>; currentModelId?: unknown } | undefined;
+  if (legacy && Array.isArray(legacy.availableModels) && legacy.availableModels.length) {
+    return {
+      models: legacy.availableModels
+        .filter((m) => typeof m.modelId === 'string')
+        .map((m) => ({ id: String(m.modelId), label: typeof m.name === 'string' ? m.name : String(m.modelId) })),
+      current: typeof legacy.currentModelId === 'string' ? legacy.currentModelId : undefined,
+    };
+  }
+  return null;
+}
+
 type Pending = { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void };
 
 /**
@@ -88,16 +129,26 @@ export class AcpConnection {
     this.exitHandlers.push(handler);
   }
 
-  async newSession(cwd: string): Promise<string> {
+  async newSession(cwd: string): Promise<{ sessionId: string; models: AcpModels | null }> {
     const res = await this.request('session/new', { cwd, mcpServers: [] });
     const id = typeof res.sessionId === 'string' ? res.sessionId : '';
     if (!id) throw new Error('The agent did not return a session ID.');
-    return id;
+    return { sessionId: id, models: parseAcpModels(res) };
   }
 
   /** Reopens a session after a restart. The agent replays its history, which callers ignore. */
-  async loadSession(sessionId: string, cwd: string): Promise<void> {
-    await this.request('session/load', { sessionId, cwd, mcpServers: [] });
+  async loadSession(sessionId: string, cwd: string): Promise<AcpModels | null> {
+    const res = await this.request('session/load', { sessionId, cwd, mcpServers: [] });
+    return parseAcpModels(res ?? {});
+  }
+
+  /** Switches the session's model the way the agent reported its models. */
+  async setModel(sessionId: string, models: AcpModels, modelId: string): Promise<void> {
+    if (models.configId) {
+      await this.request('session/set_config_option', { sessionId, configId: models.configId, value: modelId });
+    } else {
+      await this.request('session/set_model', { sessionId, modelId });
+    }
   }
 
   /** Sends one prompt turn; `onUpdate` sees the streamed updates until it ends. */

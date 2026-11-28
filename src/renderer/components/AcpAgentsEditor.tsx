@@ -102,7 +102,8 @@ export const AcpAgentsEditor: React.FC<{ onChanged?: () => void }> = ({ onChange
     const who = [t.agentName, t.agentVersion].filter(Boolean).join(' ');
     return (
       <span className="text-status-success">
-        Speaks ACP{who ? ` (${who})` : ''} · {t.canLoadSession ? 'can resume' : 'cannot resume'} · {t.ms} ms
+        Speaks ACP{who ? ` (${who})` : ''} · {t.canLoadSession ? 'can resume' : 'cannot resume'} ·{' '}
+        {t.modelCount ? `${t.modelCount} models` : 'no model list'} · {t.ms} ms
       </span>
     );
   };

@@ -722,7 +722,7 @@ export interface HarnessCatalog {
   defaultReasoningEffort?: Partial<Record<HarnessGroup, string>>;
   projects: HarnessProjectOption[];
   /** ACP agents configured in ~/.config/super-harness/acp-agents.json, for the new-session picker. */
-  acpAgents?: Array<{ id: string; name: string }>;
+  acpAgents?: Array<{ id: string; name: string; models?: HarnessModelOption[] }>;
   updatedAt: number;
 }
 
@@ -748,6 +748,8 @@ export interface AcpAgentTestResult {
   agentName?: string;
   agentVersion?: string;
   canLoadSession?: boolean;
+  /** How many models the agent reported for a new session. */
+  modelCount?: number;
   error?: string;
   ms: number;
 }

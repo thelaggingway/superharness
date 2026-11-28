@@ -10,6 +10,12 @@ const canLoad = process.env.FAKE_ACP_NO_LOAD !== '1';
 const state = () => (stateFile && fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {});
 const save = (s) => stateFile && fs.writeFileSync(stateFile, JSON.stringify(s));
 const loaded = new Set();
+// Models live in the process, like a real agent that forgets a session's model on restart.
+const MODELS = ['fake/a', 'fake/b'];
+const modelOf = new Map();
+const configOptions = (sid) => [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: modelOf.get(sid) ?? 'fake/a', options: MODELS.map((m) => ({ value: m, name: m.toUpperCase() })) },
+];
 let nextId = 1000;
 const waiting = new Map();
 
@@ -37,12 +43,16 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     s[sessionId] = 0;
     save(s);
     loaded.add(sessionId);
-    send({ id, result: { sessionId } });
+    send({ id, result: { sessionId, configOptions: configOptions(sessionId) } });
   } else if (method === 'session/load') {
     if (!(params.sessionId in state())) return send({ id, error: { code: -32002, message: 'unknown session' } });
     loaded.add(params.sessionId);
     update(params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'replayed history' } });
-    send({ id, result: null });
+    send({ id, result: { configOptions: configOptions(params.sessionId) } });
+  } else if (method === 'session/set_config_option') {
+    if (!MODELS.includes(params.value)) return send({ id, error: { code: -32602, message: 'bad model' } });
+    modelOf.set(params.sessionId, params.value);
+    send({ id, result: { configOptions: configOptions(params.sessionId) } });
   } else if (method === 'session/prompt') {
     const sid = params.sessionId;
     if (!loaded.has(sid)) return send({ id, error: { code: -32002, message: 'session not loaded' } });
@@ -65,6 +75,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: approved ? 'completed' : 'failed' });
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Echo: ${text}` } });
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` (turn ${s[sid]})` } });
+    if (modelOf.has(sid)) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` [${modelOf.get(sid)}]` } });
     send({ id, result: { stopReason: 'end_turn' } });
   } else if (method === 'session/cancel') {
     // notification: nothing to stop in this fake
