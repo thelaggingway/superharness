@@ -11,7 +11,7 @@ const USAGE = `Usage: superharness <command> [options]
   sessions [query] [--harness <h>] [--live]   List sessions across every harness
   read <sessionId> [--limit <n>]              Print a session's recent messages
   send <sessionId> [message...] [--queue]     Send a message (reads stdin when no message)
-  start <harness> [prompt...] [--cwd <dir>] [--title <t>] [--agent <id>]
+  start <harness> [prompt...] [--cwd <dir>] [--title <t>] [--agent <id>] [--model <id>]
                                               Start a session (codex, claude-tmux, claude-cli,
                                               antigravity, muse, pi, or acp with an agent
                                               from ~/.config/super-harness/acp-agents.json)
@@ -167,6 +167,7 @@ async function main(): Promise<void> {
         cwd: typeof flags.cwd === 'string' ? flags.cwd : process.cwd(),
         title: typeof flags.title === 'string' ? flags.title : undefined,
         agent: typeof flags.agent === 'string' ? flags.agent : undefined,
+        model: typeof flags.model === 'string' ? flags.model : undefined,
         prompt: words.length ? words.join(' ') : undefined,
       })) as { sessionId?: string };
       ensureOk(result);
