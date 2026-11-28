@@ -27,7 +27,7 @@ interface Parsed {
 function parseArgs(argv: string[]): Parsed {
   const positional: string[] = [];
   const flags: Record<string, string | true> = {};
-  const valued = new Set(['harness', 'limit', 'cwd', 'title', 'agent']);
+  const valued = new Set(['harness', 'limit', 'cwd', 'title', 'agent', 'model']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith('--')) {
