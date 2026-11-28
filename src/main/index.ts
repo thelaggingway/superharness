@@ -389,11 +389,20 @@ const pushNotifier = new PushNotifier(() => store.getState().settings.mobileApi?
  * Shows a session event as an OS notification while the desktop window is not focused (phones get
  * the same event as a push). Clicking the notification brings the window up on that session.
  */
+const openNotifications = new Set<Notification>();
+
 function showDesktopNotification(payload: Pick<PushSendPayload, 'title' | 'body' | 'sessionId'>): void {
+  // A headless server has no desktop to show it on (web and phone clients get their own events).
+  if (HEADLESS) return;
   const focused = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
   if (focused || !Notification.isSupported()) return;
   const n = new Notification({ title: payload.title, body: payload.body });
+  // Electron drops a notification's events once the object is garbage-collected, so hold it
+  // until it is clicked or closed.
+  openNotifications.add(n);
+  n.on('close', () => openNotifications.delete(n));
   n.on('click', () => {
+    openNotifications.delete(n);
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();
     else {
       if (mainWindow.isMinimized()) mainWindow.restore();
