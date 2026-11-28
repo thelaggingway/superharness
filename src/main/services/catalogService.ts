@@ -13,6 +13,7 @@ import type {
 import { querySqliteReadOnly } from '../utils/sqlite';
 import { projectNameFromCwd, whichBinary } from '../utils/system';
 import { runPiRpcQuery } from './piRpcClient';
+import { loadAcpAgents } from '../adapters/acpAdapter';
 
 const execFileAsync = promisify(execFile);
 
@@ -486,6 +487,7 @@ export class HarnessCatalogService {
           pi: pi.thinking,
         },
         projects: mergeHarnessProjects(rawProjects),
+        acpAgents: loadAcpAgents().map((a) => ({ id: a.id, name: a.name ?? a.id })),
         updatedAt: Date.now(),
       };
       this.cache = catalog;

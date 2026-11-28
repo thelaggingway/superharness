@@ -6,6 +6,7 @@ import {
   HelpCircle,
   Hourglass,
   Laptop,
+  WifiOff,
   ListFilter,
   MoreHorizontal,
   Pin,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BuiltinHarnessGroup,
   HarnessDetection,
   HarnessGroup,
   OrganizeAction,
@@ -35,6 +37,12 @@ import {
   SegmentedControl,
   resolveHarnessOrbTone,
 } from '../ui';
+import { formatRelativeTime } from '../utils/format';
+
+function formatLastSeen(ts: number): string {
+  const rel = formatRelativeTime(ts);
+  return rel === 'now' ? 'just now' : `${rel} ago`;
+}
 import {
   applyManualGroupOrder,
   canDropSessionIntoSection,
@@ -243,12 +251,23 @@ const SessionRow = React.memo(function SessionRow({
               </span>
             )}
             {s.hostAddress ? (
-              <span
-                title={`Running on ${s.hostLabel || s.hostAddress} (${s.hostAddress})`}
-                className="text-ink-muted"
-              >
-                <Laptop className="w-3.5 h-3.5" />
-              </span>
+              s.hostOffline ? (
+                <span
+                  title={`${s.hostLabel || s.hostAddress} (${s.hostAddress}) is offline${
+                    s.hostLastSeenAt ? `, last seen ${formatLastSeen(s.hostLastSeenAt)}` : ''
+                  }`}
+                  className="text-ink-faint"
+                >
+                  <WifiOff className="w-3.5 h-3.5" />
+                </span>
+              ) : (
+                <span
+                  title={`Running on ${s.hostLabel || s.hostAddress} (${s.hostAddress})`}
+                  className="text-ink-muted"
+                >
+                  <Laptop className="w-3.5 h-3.5" />
+                </span>
+              )
             ) : null}
           </>
         ) : undefined
@@ -471,7 +490,7 @@ export const Sidebar: React.FC<Props> = React.memo(({
   const onOrganizeRef = useRef(onOrganize);
   onOrganizeRef.current = onOrganize;
   const [hoveredUsage, setHoveredUsage] = useState<{
-    target: HarnessGroup | 'all';
+    target: BuiltinHarnessGroup | 'all';
     rect: { left: number; top: number; bottom: number; width: number };
   } | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
@@ -663,6 +682,8 @@ export const Sidebar: React.FC<Props> = React.memo(({
       window.clearTimeout(hoverCloseTimerRef.current);
       hoverCloseTimerRef.current = null;
     }
+    // ACP agents have no usage gauge.
+    if (target === 'acp') return;
     const r = el.getBoundingClientRect();
     setHoveredUsage({
       target,
@@ -722,6 +743,7 @@ export const Sidebar: React.FC<Props> = React.memo(({
       claude: false,
       muse: false,
       pi: false,
+      acp: false,
     };
     for (const s of sessions) {
       if (s.harnessGroup !== 'master' && s.status === 'running') {

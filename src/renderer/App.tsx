@@ -259,6 +259,7 @@ export const App: React.FC = () => {
       setSessions((prev) => reconcileById(prev, payload.sessions));
       setLiveWorkingMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     });
+    const offOpenSession = window.superHarness.onOpenSession((id) => setActiveSessionId(id));
     const offState = window.superHarness.onStateChanged((next) => {
       setState(next);
     });
@@ -302,6 +303,7 @@ export const App: React.FC = () => {
       mounted = false;
       offSessions();
       offState();
+      offOpenSession();
       offUsage();
       offStream();
       offTranscript();
@@ -990,7 +992,9 @@ export const App: React.FC = () => {
                       ? 'antigravity'
                       : launchedDraft.harness === 'muse'
                         ? 'muse'
-                        : 'claude';
+                        : launchedDraft.harness === 'acp'
+                          ? 'acp'
+                          : 'claude';
                 const cwdParts = launchedDraft.cwd.split('/').filter(Boolean);
                 const projectName = cwdParts[cwdParts.length - 1] || launchedDraft.cwd || 'Project';
                 const titleText =
@@ -1024,6 +1028,8 @@ export const App: React.FC = () => {
                           ? 'muse-msp'
                           : launchedDraft.harness === 'pi'
                             ? 'pi-rpc'
+                            : launchedDraft.harness === 'acp'
+                            ? 'acp-rpc'
                             : launchedDraft.harness === 'claude-tmux'
                             ? 'tmux-send'
                             : 'claude-resume',

@@ -45,8 +45,12 @@ export function renderMarkdownHtml(md: string): string {
   }
 }
 
+/** Web mode (see webServer.ts) serves local files at `media?…` instead of the `sh-media:` protocol. */
+const MEDIA_BASE =
+  typeof window !== 'undefined' && (window as { __SH_WEB__?: boolean }).__SH_WEB__ ? 'media' : 'sh-media://local';
+
 export function mediaUrlForPath(filePath: string): string {
-  return `sh-media://local?path=${encodeURIComponent(filePath)}`;
+  return `${MEDIA_BASE}?path=${encodeURIComponent(filePath)}`;
 }
 
 export interface ParsedSessionLink {
@@ -67,9 +71,10 @@ const SESSION_LINK_SCHEMES: Record<string, HarnessGroup | undefined> = {
   claude: 'claude',
   muse: 'muse',
   pi: 'pi',
+  acp: 'acp',
 };
 
-const KNOWN_HARNESS_PREFIXES = new Set<HarnessGroup>(['antigravity', 'codex', 'claude', 'muse', 'pi']);
+const KNOWN_HARNESS_PREFIXES = new Set<HarnessGroup>(['antigravity', 'codex', 'claude', 'muse', 'pi', 'acp']);
 
 /**
  * Parses deep links to sessions/conversations across all supported harnesses
@@ -173,7 +178,7 @@ export function resolveSessionLink(
 }
 
 export function embedUrlForPath(filePath: string, token: string): string {
-  return `sh-media://local?path=${encodeURIComponent(filePath)}&embed=1&token=${encodeURIComponent(token)}`;
+  return `${MEDIA_BASE}?path=${encodeURIComponent(filePath)}&embed=1&token=${encodeURIComponent(token)}`;
 }
 
 export type TextEmbedSegment =
@@ -281,6 +286,8 @@ export function getHarnessVisual(harness: HarnessKind): HarnessVisual {
       return { label: 'Muse', glyph: 'μ', subtleColor: 'text-zinc-400' };
     case 'pi':
       return { label: 'Pi', glyph: 'π', subtleColor: 'text-zinc-400' };
+    case 'acp':
+      return { label: 'ACP', glyph: '⇄', subtleColor: 'text-zinc-400' };
   }
 }
 
